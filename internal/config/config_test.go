@@ -4,7 +4,7 @@ import "testing"
 
 func TestMissingIsStableAndSeparated(t *testing.T) {
 	cfg := Config{}
-	want := []string{"VOLCENGINE_API_KEY"}
+	want := []string{"modelApiKey"}
 	got := cfg.Missing()
 	if len(got) != len(want) {
 		t.Fatalf("Missing() = %v, want %v", got, want)

@@ -50,6 +50,7 @@ export default function ModelSettings() {
     setForm((current) => ({
       ...current,
       taskType: type,
+      provider: "volcengine",
       protocol: {
         text: "ark-chat-v3",
         image: "ark-image-v3",
@@ -163,7 +164,7 @@ export default function ModelSettings() {
             </div>
             <button onClick={reset}>＋ {t("addModel")}</button>
           </div>
-          {models.filter((model) => AUDIO_GENERATION_ENABLED || model.taskType !== "audio").map((model) => (
+          {models.map((model) => (
             <article
               className={`model-row ${model.enabled ? "" : "disabled"}`}
               key={model.id}
@@ -232,22 +233,35 @@ export default function ModelSettings() {
             <label>
               {t("taskType")}
               <select
+                disabled={models.some(m => m.id === editingId && m.builtin)}
                 value={form.taskType}
                 onChange={(e) => changeType(e.target.value)}
               >
                 <option value="text">{t("text")}</option>
                 <option value="image">{t("image")}</option>
-                {AUDIO_GENERATION_ENABLED && <option value="audio">{t("audio")}</option>}
+                {(AUDIO_GENERATION_ENABLED || form.provider === "poyo") && <option value="audio">{t("audio")}</option>}
                 <option value="video">{t("video")}</option>
               </select>
             </label>
             <label>
               {t("provider")}
               <select
+                disabled={models.some(m => m.id === editingId && m.builtin)}
                 value={form.provider}
-                onChange={(e) => change("provider", e.target.value)}
+                onChange={(e) => {
+                  const provider = e.target.value;
+                  if (provider === "volcengine") return changeType(form.taskType);
+                  const template = models.find(m => m.provider === provider && m.taskType === form.taskType && m.builtin);
+                  setForm(current => ({ ...current, provider, protocol: "dashscope-" + current.taskType,
+                    defaults: JSON.stringify(template?.defaults || {}),
+                    options: JSON.stringify(template?.options || {}),
+                    inputs: JSON.stringify(template?.inputs || ["image"]),
+                  }));
+                }}
               >
+                {form.provider === "poyo" && <option value="poyo">PoYo</option>}
                 <option value="volcengine">{t("volcengine")}</option>
+                {["image","video"].includes(form.taskType) && <option value="aliyun">{t("aliyun")}</option>}
               </select>
             </label>
           </div>
@@ -257,10 +271,12 @@ export default function ModelSettings() {
               value={form.protocol}
               onChange={(e) => change("protocol", e.target.value)}
             >
+              {form.provider === "poyo" ? <option value={form.protocol}>PoYo · {t(form.taskType)}</option> : form.provider === "aliyun" ? <option value={"dashscope-" + form.taskType}>DashScope · {t(form.taskType)}</option> : <>
               <option value="ark-chat-v3">{t("arkChatProtocol")}</option>
               <option value="ark-image-v3">{t("arkImageProtocol")}</option>
               {AUDIO_GENERATION_ENABLED && <option value="doubao-audio-v3">{t("doubaoAudioProtocol")}</option>}
               <option value="ark-video-v3">{t("arkVideoProtocol")}</option>
+              </>}
             </select>
           </label>
           <label>

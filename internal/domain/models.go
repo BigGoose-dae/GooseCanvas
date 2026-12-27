@@ -3,13 +3,15 @@ package domain
 import "time"
 
 type Workspace struct {
-	ID           uint64     `gorm:"primaryKey" json:"id"`
-	Name         string     `gorm:"size:120;not null" json:"name"`
-	Description  string     `gorm:"size:500" json:"description"`
-	CoverAssetID *uint64    `json:"coverAssetId,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	DeletedAt    *time.Time `gorm:"index" json:"-"`
+	GroupData     string     `gorm:"type:text" json:"-"`
+	GroupRevision uint64     `gorm:"not null;default:0" json:"-"`
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	Name          string     `gorm:"size:120;not null" json:"name"`
+	Description   string     `gorm:"size:500" json:"description"`
+	CoverAssetID  *uint64    `json:"coverAssetId,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	DeletedAt     *time.Time `gorm:"index" json:"-"`
 }
 
 type Node struct {

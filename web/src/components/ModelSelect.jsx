@@ -20,6 +20,10 @@ export default function ModelSelect({ label, options, value, onChange }) {
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
 
+  useEffect(() => {
+    if (open) document.getElementById(`${listboxId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex, listboxId]);
+
   const show = () => {
     setActiveIndex(selectedIndex);
     setOpen(true);
@@ -79,7 +83,7 @@ export default function ModelSelect({ label, options, value, onChange }) {
       >
         <span className="model-select-value">
           <strong>{selected?.name || "—"}</strong>
-          {selected?.key && <small>{selected.key}</small>}
+          {selected?.key && <small>{selected.provider} · {selected.key}</small>}
         </span>
         <span className="model-select-chevron" aria-hidden="true">⌄</span>
       </button>
@@ -104,7 +108,7 @@ export default function ModelSelect({ label, options, value, onChange }) {
             >
               <span>
                 <strong>{option.name}</strong>
-                <small>{option.key}</small>
+                <small>{option.provider} · {option.key}</small>
               </span>
               {option.key === selected?.key && <b aria-hidden="true">✓</b>}
             </button>

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-Goose Canvas is an open-source, local-first multimedia creation canvas. It lets you organize text, image, audio, and video nodes on an infinite canvas, connect assets and prompts into workflows, and generate text, images, and videos with Volcengine models.
+Goose Canvas is an open-source, local-first multimedia creation canvas. It lets you organize text, image, audio, and video nodes on an infinite canvas, connect assets and prompts into workflows, and generate text, images, and videos with Volcengine, Alibaba Cloud or PoYo models.
 
 ## Features
 
@@ -10,7 +10,7 @@ Goose Canvas is an open-source, local-first multimedia creation canvas. It lets 
 - Add, move, resize, rename, copy, and delete nodes on an infinite canvas.
 - Organize prompts and assets with text, image, audio, and video nodes; text-node content renders Markdown automatically.
 - Generate, rewrite, or expand text with Doubao Seed 2.1 Pro, generate images from text or images, and generate videos from text or images.
-- Upload local images, audio, and videos. Uploading audio creates an audio node that can be played, copied, and downloaded; audio model generation is temporarily unavailable.
+- Upload local images, audio, and videos. Uploading audio creates an audio node that can be played, copied, and downloaded; configure PoYo to create music in a new blank audio node.
 - Autosave node content, positions, and parameters, with browser draft recovery and retry after a failed save.
 - Run multiple generation tasks concurrently in the backend, with each task isolated from the others.
 - Stream queued, submitting, generating, archiving, completed, and failed states through SSE.
@@ -28,7 +28,7 @@ Goose Canvas does not provide task cancellation. After a task has been submitted
 - React, Vite, and XYFlow
 - SQLite
 - Server-Sent Events (SSE)
-- Volcengine APIs
+- Volcengine and Alibaba Cloud DashScope APIs
 
 SQLite stores projects, nodes, edges, asset metadata, model definitions, and generation tasks. Uploaded assets and generated results are stored in local directories.
 
@@ -36,7 +36,7 @@ SQLite stores projects, nodes, edges, asset metadata, model definitions, and gen
 
 - Go 1.23+
 - Node.js 18+
-- A valid Volcengine Ark API Key
+- A Volcengine Ark, Alibaba Cloud DashScope or PoYo API key
 
 ## Quick start
 
@@ -58,7 +58,7 @@ npm run dev
 
 Open `http://localhost:5173`. Vite proxies `/api` requests to `http://localhost:8080`.
 
-On first launch, open **Settings**, enter an Ark API Key, and save it.
+In **Settings → Model access**, enter any one Ark, DashScope or PoYo key and click **Save API keys**. Encrypted keys reload from SQLite when restarting with the same data directory. New nodes prefer configured providers. Existing model selections are preserved.
 
 To use the Seedance trusted asset library, also enter a Volcengine IAM Access Key, Secret Key, and Ark project name. The inference API Key and IAM AK/SK serve different purposes. The settings page tests both connections separately, and asset counts are synchronized directly from Ark.
 
@@ -76,7 +76,7 @@ Open `http://localhost:8080`. The Go service serves both the API and the built W
 1. Create a project on the home page.
 2. Open the canvas and add text, image, or video nodes, or upload image, audio, and video assets directly. Uploading audio automatically creates an audio node.
 3. Text-node content and generation prompts are stored separately: edit content in the node and enter the prompt in the inspector. You can also connect upstream text nodes as additional context. Asset and text nodes can feed image and video nodes.
-4. Select a generation-capable node and configure its model, prompt or text instruction, aspect ratio, resolution, duration, and other parameters. Audio nodes provide file playback, copying, history, and downloads only.
+4. Select a generation-capable node and configure its model, prompt or text instruction, aspect ratio, resolution, duration, and other parameters. Uploaded audio nodes provide file playback, copying, history, and downloads only.
 5. Select **Start generation**. The task enters the backend queue and its status updates through SSE.
 6. When generation completes, view text results in the node or generation history, and preview or download image and video results. Uploaded audio can be played or downloaded directly from its node.
 
@@ -93,17 +93,27 @@ Copying a node keeps its content and current asset, but does not copy edges or s
 
 ## Model management
 
-Goose Canvas includes these Volcengine model definitions:
+Goose Canvas includes these model definitions:
 
 | Type | Display name | Model key | Protocol | Defaults |
 | --- | --- | --- | --- | --- |
 | Text | Doubao Seed 2.1 Pro | `doubao-seed-2-1-pro-260628` | `ark-chat-v3` | `temperature=0.7`, 4096 tokens, thinking disabled |
 | Image | Seedream 5.0 Lite | `doubao-seedream-5-0-lite-260128` | `ark-image-v3` | `1:1`, `2K` |
 | Video | Seedance 2.0 | `doubao-seedance-2-0-260128` | `ark-video-v3` | `16:9`, `720p`, 5 seconds |
+| Image | Seedream 5.5 | `doubao-seedream-5-5-261028` | `ark-image-v3` | 1:1 · 2K |
+| Video | Seedance 2.6 | `doubao-seedance-2-6-261215` | `ark-video-v3` | adaptive · 720p · 5s |
+| Image | Qwen-Image-3.0 | `qwen-image-3.0` | `dashscope-image` | auto |
+| Video | HappyWan | `happywan` | `dashscope-video` | adaptive · 720P · 5s |
 
-The model management page configures a model key, task type, provider, protocol, input types, default parameters, and available options. Goose Canvas currently supports the `volcengine` provider with the `ark-chat-v3`, `ark-image-v3`, and `ark-video-v3` protocols.
+Volcengine remains the default. Configure a separate Beijing DashScope key for Alibaba Cloud. Leave the workspace ID blank to use the default DashScope host. Switching models resets generation parameters.
 
-Model availability depends on the models enabled for the corresponding Volcengine account.
+Qwen accepts up to three reference images. HappyWan supports text, image and audio references, and first/last frames. Local videos are not uploaded to public storage for video references. Ark `asset://` references are never sent to DashScope.
+
+### PoYo
+
+Save a separate API key in Settings → Model access. Select a `poyo:` model for text, images or videos, or create a blank audio node for Suno V5. See the [model catalog](internal/provider/poyo_models.go) for options. The first usable result is archived locally.
+
+Reference uploads are off by default. Enabling them lets PoYo generation upload connected local media to [temporary storage with publicly accessible URLs](https://docs.poyo.ai/api-manual/file-series/upload-base64). Do not connect sensitive files. Ark trusted assets are excluded. Prompts are sent with generation requests. Availability and billing depend on your account.
 
 ## Settings
 
@@ -151,7 +161,7 @@ A timed-out task can continue querying the original provider task, and a failed 
 React Canvas ── HTTP (save / submit / history / download) ── Go API ── SQLite
       ▲                                                       │
       └──────── SSE (status / result snapshots) ───────────────┤
-                                                              ├─ Concurrent tasks ── Volcengine (Base64 input)
+                                                              ├─ Concurrent tasks ── Volcengine / Alibaba Cloud (Base64 input)
                                                               └─ Local archive ── DATA_DIR/assets
 ```
 

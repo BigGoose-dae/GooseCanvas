@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BigGoose-dae/GooseCanvas/internal/domain"
+	"github.com/BigGoose-dae/GooseCanvas/internal/provider"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -20,8 +21,8 @@ func TestOpenSeedsBuiltinModelsIdempotently(t *testing.T) {
 		if err := db.Model(&domain.ModelDefinition{}).Where("builtin=? AND deleted_at IS NULL", true).Count(&count).Error; err != nil {
 			t.Fatal(err)
 		}
-		if count != 4 {
-			t.Fatalf("attempt %d: builtin model count = %d, want 4", attempt+1, count)
+		if count != int64(8+len(provider.PoyoModels())) {
+			t.Fatalf("attempt %d: builtin model count = %d, unexpected registry size", attempt+1, count)
 		}
 		sqlDB, err := db.DB()
 		if err != nil {

@@ -1,0 +1,164 @@
+.cg-frame {
+  position: absolute;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--cg-color) 21%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cg-color) 50%, transparent);
+  border-radius: 12px;
+  cursor: move;
+  z-index: -1;
+  touch-action: none;
+  color: var(--art-ink);
+}
+.cg-frame.chosen,
+.cg-frame.ready {
+  outline: calc(2px * var(--scale)) solid var(--cg-color);
+}
+.cg-frame.ready {
+  outline-style: dashed;
+  background: color-mix(in srgb, var(--cg-color) 40%, transparent);
+}
+.cg-title {
+  position: absolute;
+  bottom: 100%;
+  line-height: 30px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 14px;
+}
+.folded .cg-title {
+  bottom: 10px;
+  padding: 0 12px;
+}
+.cg-frame i {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  background: white;
+  border: 1px solid var(--cg-color);
+  border-radius: 3px;
+  transform: translate(-50%, -50%) scale(var(--scale));
+}
+.cg-tools,
+.cg-hint,
+.cg-mask section {
+  color: var(--art-ink);
+  background: var(--art-paper-raised);
+  border: 1px solid var(--art-line-strong);
+  box-shadow: 0 8px 30px #0004;
+  border-radius: 12px;
+  padding: 5px;
+  font: 13px system-ui;
+}
+.cg-tools,
+.cg-hint {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  max-width: 95%;
+  overflow: auto;
+}
+.cg-tools {
+  left: clamp(
+    min(46%, 365px),
+    var(--center),
+    max(54%, 100% - 365px)
+  ) !important;
+}
+.cg-hint {
+  left: 50%;
+  bottom: 70px;
+  padding: 9px 18px;
+  pointer-events: none;
+}
+.cg-tools button,
+.cg-mask button {
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.cg-tools button:hover,
+.cg-mask button:hover {
+  background: var(--art-signal-soft);
+}
+.cg-tools button:disabled,
+.cg-mask button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.cg-tools input {
+  width: 24px;
+  height: 26px;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.cg-mask {
+  position: fixed;
+  inset: 0;
+  background: #0007;
+  display: grid;
+  place-items: center;
+  z-index: 10000;
+}
+.cg-mask section {
+  width: min(400px, 90vw);
+  padding: 20px;
+}
+.cg-mask p {
+  color: var(--art-ink-soft);
+}
+.cg-list {
+  max-height: 48vh;
+  overflow: auto;
+}
+.cg-list > div,
+.cg-list > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--art-line);
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+}
+.cg-list span {
+  flex: 1;
+  cursor: grab;
+}
+.cg-mask section > button:last-child {
+  background: var(--art-signal);
+  color: #16271f;
+  float: right;
+}
+.react-flow__node.cg-member::after {
+  content: var(--cg-index);
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  min-width: 22px;
+  padding: 2px 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--cg-color);
+  color: white;
+  background: #17191de6;
+  border-radius: 6px;
+  font: 12px/16px system-ui;
+  text-align: center;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cg-frame {
+  user-select: none;
+}
+.cg-tools button:focus-visible {
+  outline: 2px solid var(--art-ink);
+}

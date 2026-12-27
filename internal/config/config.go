@@ -21,14 +21,18 @@ const DefaultAudioEndpoint = "https://openspeech.bytedance.com/api/v3/tts/create
 const DefaultAssetsBaseURL = "https://ark.cn-beijing.volcengineapi.com"
 
 type Config struct {
-	AppName  string
-	LogoURL  string
-	RepoURL  string
-	Addr     string
-	DataDir  string
-	Database string
-	Volc     Volcengine
-	Worker   Worker
+	AppName         string
+	LogoURL         string
+	RepoURL         string
+	Addr            string
+	DataDir         string
+	Database        string
+	PoyoKey         string
+	PoyoUpload      bool
+	AliyunKey       string
+	AliyunWorkspace string
+	Volc            Volcengine
+	Worker          Worker
 }
 
 type Volcengine struct {
@@ -104,9 +108,24 @@ func (v Volcengine) AudioConfigured() bool {
 		(strings.TrimSpace(v.AudioAppID) != "" && strings.TrimSpace(v.AudioAccessKey) != "")
 }
 
+// ConfiguredProviders is ordered by preference for new, unassigned nodes.
+func (c Config) ConfiguredProviders() []string {
+	var names []string
+	if c.Volc.APIKey != "" {
+		names = append(names, "volcengine")
+	}
+	if c.AliyunKey != "" {
+		names = append(names, "aliyun")
+	}
+	if c.PoyoKey != "" {
+		names = append(names, "poyo")
+	}
+	return names
+}
+
 func (c Config) ModelMissing() []string {
-	if c.Volc.APIKey == "" {
-		return []string{"VOLCENGINE_API_KEY"}
+	if len(c.ConfiguredProviders()) == 0 {
+		return []string{"modelApiKey"}
 	}
 	return nil
 }
@@ -132,7 +151,7 @@ func duration(key string, fallback time.Duration) (time.Duration, error) {
 
 // Redact keeps configured credentials out of user-facing errors and logs.
 func (c Config) Redact(message string) string {
-	for _, secret := range []string{c.Volc.APIKey, c.Volc.AudioAPIKey, c.Volc.AudioAppID, c.Volc.AudioAccessKey, c.Volc.AssetsAccessKey, c.Volc.AssetsSecretKey} {
+	for _, secret := range []string{c.PoyoKey, c.AliyunKey, c.Volc.APIKey, c.Volc.AudioAPIKey, c.Volc.AudioAppID, c.Volc.AudioAccessKey, c.Volc.AssetsAccessKey, c.Volc.AssetsSecretKey} {
 		secret = strings.TrimSpace(secret)
 		variants := []string{secret}
 		if len(secret) >= 7 && strings.EqualFold(secret[:7], "Bearer ") {

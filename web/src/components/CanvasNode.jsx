@@ -201,11 +201,11 @@ export default function CanvasNode({ id, data, selected }) {
           {t("processing")}
         </div>
       )}
-      <button
+      {!data.locked && <button
         className="workshop-resize nodrag"
         aria-label={t("resizeNode")}
         onPointerDown={(event) => data.resize(event, id)}
-      />
+      />}
       <Handle
         type="source"
         position={Position.Right}

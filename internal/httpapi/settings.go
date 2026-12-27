@@ -26,19 +26,23 @@ func (a *API) current() *API {
 }
 
 type settingsRequest struct {
-	AppName           string `json:"appName"`
-	BaseURL           string `json:"baseUrl"`
-	APIKey            string `json:"apiKey"`
-	AudioEndpoint     string `json:"audioEndpoint"`
-	AudioAPIKey       string `json:"audioApiKey"`
-	AudioAppID        string `json:"audioAppId"`
-	AudioAccessKey    string `json:"audioAccessKey"`
-	AssetsAccessKey   string `json:"assetsAccessKey"`
-	AssetsSecretKey   string `json:"assetsSecretKey"`
-	AssetsProjectName string `json:"assetsProjectName"`
-	AssetsBaseURL     string `json:"assetsBaseUrl"`
-	Concurrency       int    `json:"concurrency"`
-	TimeoutMinutes    int    `json:"timeoutMinutes"`
+	PoyoKey           string  `json:"poyoKey"`
+	PoyoUpload        *bool   `json:"poyoUpload"`
+	AliyunKey         string  `json:"aliyunKey"`
+	AliyunWorkspace   *string `json:"aliyunWorkspace"`
+	AppName           string  `json:"appName"`
+	BaseURL           string  `json:"baseUrl"`
+	APIKey            string  `json:"apiKey"`
+	AudioEndpoint     string  `json:"audioEndpoint"`
+	AudioAPIKey       string  `json:"audioApiKey"`
+	AudioAppID        string  `json:"audioAppId"`
+	AudioAccessKey    string  `json:"audioAccessKey"`
+	AssetsAccessKey   string  `json:"assetsAccessKey"`
+	AssetsSecretKey   string  `json:"assetsSecretKey"`
+	AssetsProjectName string  `json:"assetsProjectName"`
+	AssetsBaseURL     string  `json:"assetsBaseUrl"`
+	Concurrency       *int    `json:"concurrency"`
+	TimeoutMinutes    *int    `json:"timeoutMinutes"`
 }
 
 func (a *API) getSettings(c *gin.Context) {
@@ -46,6 +50,8 @@ func (a *API) getSettings(c *gin.Context) {
 	assetDirectory, _ := filepath.Abs(filepath.Join(cfg.DataDir, "assets"))
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, gin.H{
+		"poyoKeyConfigured": cfg.PoyoKey != "", "poyoUpload": cfg.PoyoUpload,
+		"aliyunKeyConfigured": cfg.AliyunKey != "", "aliyunWorkspace": cfg.AliyunWorkspace,
 		"appName": cfg.AppName, "baseUrl": cfg.Volc.BaseURL,
 		"apiKeyConfigured": cfg.Volc.APIKey != "", "assetDirectory": assetDirectory,
 		"audioEndpoint": cfg.Volc.AudioEndpoint, "audioApiKeyConfigured": cfg.Volc.AudioAPIKey != "",
@@ -68,6 +74,12 @@ func (a *API) saveSettings(c *gin.Context) {
 	}
 	err := a.Runtime.Update(func(cfg *config.Config) error {
 		req.BaseURL = strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+		if req.BaseURL == "" {
+			req.BaseURL = cfg.Volc.BaseURL
+		}
+		if req.AppName == "" {
+			req.AppName = cfg.AppName
+		}
 		req.AudioEndpoint = strings.TrimSpace(req.AudioEndpoint)
 		req.AssetsBaseURL = strings.TrimRight(strings.TrimSpace(req.AssetsBaseURL), "/")
 		req.AssetsProjectName = strings.TrimSpace(req.AssetsProjectName)
@@ -91,6 +103,18 @@ func (a *API) saveSettings(c *gin.Context) {
 		}
 		cfg.AppName, cfg.Volc.BaseURL, cfg.Volc.AudioEndpoint = strings.TrimSpace(req.AppName), req.BaseURL, req.AudioEndpoint
 		cfg.Volc.AssetsBaseURL, cfg.Volc.AssetsProjectName = req.AssetsBaseURL, req.AssetsProjectName
+		if key := strings.TrimSpace(req.PoyoKey); key != "" {
+			cfg.PoyoKey = key
+		}
+		if req.PoyoUpload != nil {
+			cfg.PoyoUpload = *req.PoyoUpload
+		}
+		if req.AliyunWorkspace != nil {
+			cfg.AliyunWorkspace = strings.TrimSpace(*req.AliyunWorkspace)
+		}
+		if key := strings.TrimSpace(req.AliyunKey); key != "" {
+			cfg.AliyunKey = key
+		}
 		// Empty secret fields explicitly mean keep the existing value.
 		if strings.TrimSpace(req.APIKey) != "" {
 			cfg.Volc.APIKey = strings.TrimSpace(req.APIKey)
@@ -110,8 +134,12 @@ func (a *API) saveSettings(c *gin.Context) {
 		if strings.TrimSpace(req.AssetsSecretKey) != "" {
 			cfg.Volc.AssetsSecretKey = strings.TrimSpace(req.AssetsSecretKey)
 		}
-		cfg.Worker.Concurrency = req.Concurrency
-		cfg.Worker.TaskTimeout = time.Duration(req.TimeoutMinutes) * time.Minute
+		if req.Concurrency != nil {
+			cfg.Worker.Concurrency = *req.Concurrency
+		}
+		if req.TimeoutMinutes != nil {
+			cfg.Worker.TaskTimeout = time.Duration(*req.TimeoutMinutes) * time.Minute
+		}
 		return nil
 	})
 	if err != nil {

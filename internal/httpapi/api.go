@@ -81,6 +81,9 @@ func (a *API) Register(r *gin.Engine) {
 	v1.PUT("/workspaces/:id", a.updateWorkspace)
 	v1.DELETE("/workspaces/:id", a.deleteWorkspace)
 	v1.GET("/workspaces/:id/graph", a.graph)
+	v1.PUT("/workspaces/:id/groups", a.saveGroups)
+	v1.POST("/workspaces/:id/groups/:group/edges", a.connectGroup)
+	v1.GET("/workspaces/:id/groups/:group/download", a.downloadGroup)
 	v1.POST("/workspaces/:id/nodes", a.createNode)
 	v1.PUT("/nodes/:id", a.updateNode)
 	v1.DELETE("/nodes/:id", a.deleteNode)
@@ -97,6 +100,11 @@ func (a *API) Register(r *gin.Engine) {
 func (a *API) status(c *gin.Context) {
 	a = a.current()
 	missing := a.Config.Missing()
+	providers := a.Config.ConfiguredProviders()
+	primary := ""
+	if len(providers) > 0 {
+		primary = providers[0]
+	}
 	storageStatus := "error"
 	storageMessage := ""
 	if a.Store != nil {
@@ -114,7 +122,7 @@ func (a *API) status(c *gin.Context) {
 		"app":      gin.H{"name": a.Config.AppName, "logoUrl": a.Config.LogoURL, "repositoryUrl": a.Config.RepoURL},
 		"database": gin.H{"status": "ok", "driver": "sqlite"},
 		"storage":  gin.H{"status": storageStatus, "provider": "local", "message": storageMessage},
-		"model":    gin.H{"status": map[bool]string{true: "configured", false: "not_configured"}[a.Config.Volc.APIKey != ""], "provider": "volcengine"},
+		"model":    gin.H{"status": map[bool]string{true: "configured", false: "not_configured"}[len(missing) == 0], "provider": primary, "volcengine": a.Config.Volc.APIKey != "", "aliyun": a.Config.AliyunKey != "", "poyo": a.Config.PoyoKey != "", "poyoUpload": a.Config.PoyoUpload},
 		"missing":  missing,
 	})
 }
@@ -231,7 +239,12 @@ func (a *API) graph(c *gin.Context) {
 	}
 	var edges []domain.Edge
 	a.DB.Where("workspace_id=? AND deleted_at IS NULL", wid).Order("id").Find(&edges)
-	c.JSON(http.StatusOK, gin.H{"workspace": ws, "nodes": result, "edges": edges})
+	groups, err := readGroups(ws, nodes)
+	if err != nil {
+		a.fail(c, 500, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"workspace": ws, "nodes": result, "edges": edges, "groupState": gin.H{"revision": ws.GroupRevision, "groups": groups}})
 }
 
 type nodeRequest struct {
@@ -540,16 +553,12 @@ func (a *API) runNode(c *gin.Context) {
 		a.fail(c, 400, fmt.Errorf("不支持该节点类型"))
 		return
 	}
-	if node.NodeType == "audio" && !features.AudioGeneration {
+	if node.NodeType == "audio" && !features.AudioGeneration && !(req.ModelKey == "poyo:generate-music" && a.Config.PoyoKey != "" && node.CurrentAssetID == nil) {
 		a.fail(c, http.StatusForbidden, fmt.Errorf("当前版本暂不开放音频模型生成；仍可上传、播放和下载音频文件"))
 		return
 	}
 	if node.NodeType != "text" && a.Store == nil {
 		a.fail(c, 503, fmt.Errorf("本地素材目录不可用，无法生成内容"))
-		return
-	}
-	if len(a.Config.ModelMissing()) > 0 {
-		a.fail(c, 503, fmt.Errorf("VOLCENGINE_API_KEY 未配置，无法生成内容"))
 		return
 	}
 	if req.Params == nil {
@@ -559,12 +568,18 @@ func (a *API) runNode(c *gin.Context) {
 	modelQuery := a.DB.Where("task_type=? AND enabled=? AND deleted_at IS NULL", node.NodeType, true)
 	if strings.TrimSpace(req.ModelKey) != "" {
 		modelQuery = modelQuery.Where("model_key=?", strings.TrimSpace(req.ModelKey))
+	} else {
+		modelQuery = modelQuery.Where("provider IN ?", a.Config.ConfiguredProviders()).Order("CASE provider WHEN 'volcengine' THEN 0 WHEN 'aliyun' THEN 1 ELSE 2 END")
 	}
 	if err := modelQuery.Order("builtin desc, id asc").First(&model).Error; err != nil {
 		a.fail(c, 400, fmt.Errorf("没有找到可用的%s模型，请先在模型管理中添加并启用", map[string]string{"text": "文本", "image": "图片", "audio": "音频", "video": "视频"}[node.NodeType]))
 		return
 	}
-	if model.Provider != "volcengine" {
+	if model.Provider == "poyo" && a.Config.PoyoKey == "" || model.Provider == "aliyun" && a.Config.AliyunKey == "" || model.Provider == "volcengine" && a.Config.Volc.APIKey == "" {
+		a.fail(c, 503, fmt.Errorf("请先在设置中配置 %s API Key", model.Provider))
+		return
+	}
+	if model.Provider != "volcengine" && model.Provider != "aliyun" && model.Provider != "poyo" {
 		a.fail(c, 400, fmt.Errorf("当前版本尚未安装模型供应商 %s 的适配器", model.Provider))
 		return
 	}
@@ -596,11 +611,20 @@ func (a *API) runNode(c *gin.Context) {
 				}
 				continue
 			}
+			if model.Provider == "poyo" && (node.NodeType == "text" || node.NodeType == "audio") {
+				return fmt.Errorf("该 PoYo 模型仅支持文本输入")
+			}
+			if model.Provider == "poyo" && !a.Config.PoyoUpload {
+				return fmt.Errorf("请在设置中允许 PoYo 上传参考素材")
+			}
 			if node.NodeType == "text" {
 				continue
 			}
 			if inputNode.CurrentAssetID == nil {
 				return fmt.Errorf("输入节点 %d 没有素材", inputID)
+			}
+			if model.Provider == "aliyun" && (inputNode.NodeType == "video" || (node.NodeType == "image" && inputNode.NodeType != "image")) {
+				return fmt.Errorf("阿里云图片模型只接受图片参考，HappyWan 只接受本地图片和音频参考")
 			}
 			assetInputs = append(assetInputs, domain.GenerationInput{AssetID: *inputNode.CurrentAssetID, InputType: inputNode.NodeType, InputRole: "reference", SortOrder: len(assetInputs) + 1})
 		}

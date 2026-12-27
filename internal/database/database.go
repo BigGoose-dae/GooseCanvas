@@ -2,7 +2,9 @@ package database
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"github.com/BigGoose-dae/GooseCanvas/internal/provider"
 	"log"
 	"os"
 	"time"
@@ -77,6 +79,20 @@ func Open(path string) (*gorm.DB, error) {
 	}
 	if err := db.Exec(seedModelsSQL).Error; err != nil {
 		return nil, fmt.Errorf("seed models: %w", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for _, m := range provider.PoyoModels() {
+			inputs, _ := json.Marshal(m.Inputs)
+			defaults, _ := json.Marshal(m.Defaults)
+			options, _ := json.Marshal(m.Options)
+			row := domain.ModelDefinition{ModelKey: m.Key, Name: m.Name, TaskType: m.TaskType, Description: m.Description, Provider: "poyo", Protocol: "poyo-" + m.TaskType, Inputs: string(inputs), Defaults: string(defaults), Options: string(options), Builtin: true, Enabled: true}
+			if err := tx.Where("model_key=?", m.Key).FirstOrCreate(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("seed PoYo models: %w", err)
 	}
 	return db, nil
 }

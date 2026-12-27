@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-Goose Canvas 是一个开源、本地优先的多媒体创作画布。你可以在无限画布中组织文本、图片、音频和视频节点，将素材与提示词连接成工作流，并通过火山引擎模型生成文本、图片和视频。
+Goose Canvas 是一个开源、本地优先的多媒体创作画布。你可以在无限画布中组织文本、图片、音频和视频节点，将素材与提示词连接成工作流，并通过火山引擎、阿里云百炼或 PoYo 生成文本、图片、视频和音乐。
 
 ## 核心功能
 
@@ -10,7 +10,7 @@ Goose Canvas 是一个开源、本地优先的多媒体创作画布。你可以�
 - 在无限画布中添加、拖动、缩放、重命名、复制和删除节点。
 - 使用文本、图片、音频和视频节点组织提示词与素材；文本节点正文支持 Markdown 自动渲染。
 - 使用 Doubao Seed 2.1 Pro 生成、改写或扩展文本，并支持文生图、图生图、文生视频和图生视频。
-- 上传本地图片、音频和视频。上传音频后会创建可播放、复制和下载的音频节点；当前暂不开放音频模型生成。
+- 上传本地图片、音频和视频。上传音频后会创建可播放、复制和下载的音频节点；配置 PoYo 后可新建空白音频节点生成 Suno 音乐。
 - 自动保存节点内容、位置和参数，保存失败时保留浏览器草稿并支持重试。
 - 在后端并发执行多个生成任务，任务之间相互独立。
 - 通过 SSE 实时同步排队、提交、生成、归档、完成和失败状态。
@@ -28,7 +28,7 @@ Goose Canvas 不提供任务取消功能。生成任务提交到模型服务后�
 - React、Vite、XYFlow
 - SQLite
 - Server-Sent Events（SSE）
-- 火山引擎 API
+- 火山引擎 API、阿里云百炼 DashScope API
 
 SQLite 保存项目、节点、连线、素材元数据、模型定义和生成任务。上传素材与生成结果保存在本地文件夹中。
 
@@ -36,7 +36,7 @@ SQLite 保存项目、节点、连线、素材元数据、模型定义和生成�
 
 - Go 1.23+
 - Node.js 18+
-- 一个可用的火山引擎方舟 API Key
+- 火山引擎方舟、阿里云百炼或 PoYo API Key
 
 ## 快速开始
 
@@ -58,7 +58,7 @@ npm run dev
 
 打开 `http://localhost:5173`。Vite 会将 `/api` 请求代理到 `http://localhost:8080`。
 
-首次打开后进入「设置」，填写方舟 API Key 并保存。
+首次打开「设置 → 模型访问」，填写方舟、百炼或 PoYo 中任意一个 API Key，点击「保存 API Key」。密钥加密保存到 SQLite，重启时使用相同的数据目录即可自动加载。新节点优先选择已配置渠道的模型，已指定模型的节点保留原选择。
 
 使用 Seedance 可信素材库时，还需填写火山引擎 IAM Access Key、Secret Key 和方舟项目名。推理 API Key 与 IAM AK/SK 用途不同；设置页会分别测试两项连接，素材数量直接从火山方舟同步。
 
@@ -76,7 +76,7 @@ make build
 1. 在首页创建一个项目。
 2. 进入画布，添加文本、图片或视频节点，也可以直接上传图片、音频和视频素材；上传音频会自动创建音频节点。
 3. 文本节点正文与生成提示词分别保存：在节点中编辑正文，在右侧参数面板填写提示词；也可以从上游文本节点连线补充上下文。素材或文本节点可以连接到图片和视频节点。
-4. 选中可生成节点，设置模型、提示词或文本指令，以及画面比例、清晰度和时长等参数。音频节点仅提供文件播放、复制、历史和下载能力。
+4. 选中可生成节点，设置模型、提示词或文本指令，以及画面比例、清晰度和时长等参数。上传的音频节点仅提供文件播放、复制、历史和下载能力。
 5. 点击「开始生成」。任务会进入后端队列，并通过 SSE 实时更新状态。
 6. 生成完成后，可以在节点或生成历史中查看文本结果，并预览或下载图片和视频结果；上传的音频可直接在节点中播放或下载。
 
@@ -93,24 +93,34 @@ make build
 
 ## 模型管理
 
-Goose Canvas 内置以下火山引擎模型定义：
+Goose Canvas 内置以下模型定义：
 
 | 类型 | 显示名称 | 模型 Key | 协议 | 默认参数 |
 | --- | --- | --- | --- | --- |
 | 文本 | Doubao Seed 2.1 Pro | `doubao-seed-2-1-pro-260628` | `ark-chat-v3` | `temperature=0.7`、4096 Token、关闭思考 |
 | 图片 | Seedream 5.0 Lite | `doubao-seedream-5-0-lite-260128` | `ark-image-v3` | `1:1`、`2K` |
 | 视频 | Seedance 2.0 | `doubao-seedance-2-0-260128` | `ark-video-v3` | `16:9`、`720p`、5 秒 |
+| 图片 | Seedream 5.5 | `doubao-seedream-5-5-261028` | `ark-image-v3` | 1:1 · 2K |
+| 视频 | Seedance 2.6 | `doubao-seedance-2-6-261215` | `ark-video-v3` | adaptive · 720p · 5s |
+| 图片 | Qwen-Image-3.0 | `qwen-image-3.0` | `dashscope-image` | auto |
+| 视频 | HappyWan | `happywan` | `dashscope-video` | adaptive · 720P · 5s |
 
-模型管理页面支持配置模型 Key、任务类型、供应商、调用协议、输入类型、默认参数和可选参数。目前支持 `volcengine` 供应商，以及 `ark-chat-v3`、`ark-image-v3` 和 `ark-video-v3` 协议。
+火山引擎为默认渠道。阿里云使用北京地域的百炼 API Key，业务空间 ID 留空时沿用 Workshop 的默认 DashScope 地址。各渠道独立配置，模型权限由对应账号决定。切换模型会重置生成参数。
 
-模型是否可调用取决于对应火山引擎账号的开通范围。
+千问支持最多三张参考图。HappyWan 支持文本、图片和音频参考及首尾帧。视频参考需要远程地址，应用不会自动将本地视频上传到公共存储。方舟 `asset://` 引用不会发送到百炼。
+
+### PoYo
+
+在「设置 → 模型访问」填写 PoYo API Key。模型列表的 `poyo:` 前缀区分同名渠道。支持 GPT、Claude、Gemini 文本，Nano Banana、GPT Image、Grok、Seedream、Muse 图片，以及 Kling、Sora、Veo、Wan、Hailuo、Grok、Runway、Seedance、MAGI 和 Muse 视频。新建空白音频节点可使用 Suno V5。每个任务归档首个可用结果。模型清单和参数见 [poyo_models.go](internal/provider/poyo_models.go)。
+
+参考素材上传默认关闭。开启后，仅在运行 PoYo 节点时，连接的普通本地媒体才会上传至 [PoYo 临时存储](https://docs.poyo.ai/api-manual/file-series/upload-base64)，产生公开可访问的链接。请勿连接敏感文件。方舟可信素材禁止跨渠道上传。文本提示词会随请求发送。服务权限、可用模型及计费以对应账户为准。
 
 ## 设置
 
 推荐在 `/settings` 页面完成配置。页面支持修改：
 
 - 应用名称
-- 方舟 API Key
+- 方舟、百炼和 PoYo API Key
 - 方舟服务地址
 - Seedance 可信素材库 IAM Access Key、Secret Key、项目名和管理面地址
 - 最大并发请求数（1–32）
@@ -151,7 +161,7 @@ Web 设置保存后，以数据库配置为准；模型 Key 等敏感字段无�
 React Canvas ── HTTP（保存 / 提交 / 历史 / 下载）── Go API ── SQLite
       ▲                                            │
       └──────── SSE（状态 / 结果快照）───────────────┤
-                                                   ├─ 并发任务执行 ── 火山引擎（Base64 输入）
+                                                   ├─ 并发任务执行 ── 火山引擎 / 阿里云（Base64 输入）
                                                    └─ 本地素材归档 ── DATA_DIR/assets
 ```
 

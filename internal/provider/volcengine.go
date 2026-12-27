@@ -321,6 +321,11 @@ func (v *Volcengine) submitImage(ctx context.Context, req Request) (Result, erro
 	ratio := stringParam(req.Params, "ratio", "1:1")
 	resolution := stringParam(req.Params, "resolution", "2K")
 	body := map[string]any{"model": req.Model, "prompt": strings.TrimSpace(req.Prompt) + "\n图片比例：" + ratio, "size": resolution, "response_format": "url", "watermark": false}
+	if req.Model == seedream55 {
+		if err := configureSeedream55(body, req); err != nil {
+			return Result{}, err
+		}
+	}
 	var images []string
 	for _, input := range req.Inputs {
 		if input.Type == "image" && input.DataURI != "" {
@@ -364,12 +369,19 @@ func (v *Volcengine) submitVideo(ctx context.Context, req Request) (Result, erro
 	if strings.TrimSpace(req.Prompt) != "" {
 		content = append(content, map[string]any{"type": "text", "text": strings.TrimSpace(req.Prompt)})
 	}
-	for _, input := range req.Inputs {
+	for index, input := range req.Inputs {
+		if req.Model == seedance26 {
+			role, err := videoRole(req, index)
+			if err != nil {
+				return Result{}, err
+			}
+			input.Role = role
+		}
 		inputURL := input.URI
 		if inputURL == "" {
 			inputURL = input.DataURI
 		}
-		if inputURL == "" || (input.Type != "image" && input.Type != "video") {
+		if inputURL == "" || (input.Type != "image" && input.Type != "video" && !(req.Model == seedance26 && input.Type == "audio")) {
 			continue
 		}
 		kind := input.Type + "_url"
@@ -385,6 +397,15 @@ func (v *Volcengine) submitVideo(ctx context.Context, req Request) (Result, erro
 		"duration": intParam(req.Params, "duration", 5), "watermark": false,
 	}
 	var payload map[string]any
+	if req.Model == seedance26 {
+		d := intParam(req.Params, "duration", 5)
+		res := stringParam(req.Params, "resolution", "720p")
+		if d < 4 || d > 30 || (res != "720p" && res != "1080p" && res != "4k") {
+			return Result{}, fmt.Errorf("Seedance 2.6 需要 4–30 秒及 720p、1080p 或 4k")
+		}
+		delete(body, "watermark")
+		body["generate_audio"] = stringParam(req.Params, "generate_audio", "true") == "true"
+	}
 	raw, err := v.do(ctx, http.MethodPost, v.cfg.BaseURL+"/api/v3/contents/generations/tasks", body, &payload)
 	if err != nil {
 		return Result{}, err

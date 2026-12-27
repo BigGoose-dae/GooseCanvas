@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,8 @@ type Snapshot struct {
 	Config   config.Config
 	Store    storage.Store
 	Provider provider.Provider
+	Poyo     provider.Provider
+	Aliyun   provider.Provider
 }
 
 // Snapshots are immutable. Each dispatched operation retains its own clients.
@@ -124,7 +127,12 @@ func (m *Manager) Update(change func(*config.Config) error) error {
 	return nil
 }
 
+var workspaceID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 func build(cfg config.Config) (Snapshot, error) {
+	if cfg.AliyunWorkspace != "" && !workspaceID.MatchString(cfg.AliyunWorkspace) {
+		return Snapshot{}, fmt.Errorf("阿里云业务空间 ID 格式无效")
+	}
 	if cfg.Worker.Concurrency < 1 || cfg.Worker.Concurrency > 32 {
 		return Snapshot{}, fmt.Errorf("并发数应为 1–32")
 	}
@@ -161,5 +169,5 @@ func build(cfg config.Config) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{Config: cfg, Store: store, Provider: provider.NewVolcengine(cfg.Volc)}, nil
+	return Snapshot{Config: cfg, Store: store, Provider: provider.NewVolcengine(cfg.Volc), Poyo: provider.NewPoyo(cfg.PoyoKey, cfg.PoyoUpload), Aliyun: provider.NewAliyun(cfg.AliyunKey, cfg.AliyunWorkspace)}, nil
 }

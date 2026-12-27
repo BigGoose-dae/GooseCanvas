@@ -9,6 +9,7 @@ import (
 
 	"github.com/BigGoose-dae/GooseCanvas/internal/domain"
 	"github.com/BigGoose-dae/GooseCanvas/internal/features"
+	"github.com/BigGoose-dae/GooseCanvas/internal/provider"
 	"github.com/gin-gonic/gin"
 )
 
@@ -45,7 +46,11 @@ type modelRequest struct {
 func (a *API) models(c *gin.Context) {
 	query := a.DB.Where("deleted_at IS NULL")
 	if !features.AudioGeneration {
-		query = query.Where("task_type <> ?", "audio")
+		if a.current().Config.PoyoKey != "" {
+			query = query.Where("(task_type <> ? OR provider=?)", "audio", "poyo")
+		} else {
+			query = query.Where("task_type <> ?", "audio")
+		}
 	}
 	if taskType := strings.TrimSpace(c.Query("type")); taskType != "" {
 		query = query.Where("task_type=?", taskType)
@@ -93,6 +98,10 @@ func (a *API) updateModel(c *gin.Context) {
 	var req modelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		a.fail(c, 400, err)
+		return
+	}
+	if current.Builtin && (req.Provider != current.Provider || req.TaskType != current.TaskType) {
+		a.fail(c, 400, fmt.Errorf("内置模型不能更改渠道或类型"))
 		return
 	}
 	req.Key = current.ModelKey
@@ -146,22 +155,31 @@ func modelFromRequest(req modelRequest) (domain.ModelDefinition, error) {
 	if req.TaskType != "text" && req.TaskType != "image" && req.TaskType != "audio" && req.TaskType != "video" {
 		return domain.ModelDefinition{}, fmt.Errorf("任务类型仅支持 text、image、audio 或 video")
 	}
-	if req.TaskType == "audio" && !features.AudioGeneration {
+	if req.TaskType == "audio" && req.Provider != "poyo" && !features.AudioGeneration {
 		return domain.ModelDefinition{}, fmt.Errorf("当前版本暂不开放音频模型生成")
 	}
 	if req.Provider == "" {
 		req.Provider = "volcengine"
 	}
-	if req.Protocol == "" {
-		req.Protocol = map[string]string{"text": "ark-chat-v3", "image": "ark-image-v3", "audio": "doubao-audio-v3", "video": "ark-video-v3"}[req.TaskType]
-	}
+
 	expectedProtocol := map[string]string{"text": "ark-chat-v3", "image": "ark-image-v3", "audio": "doubao-audio-v3", "video": "ark-video-v3"}[req.TaskType]
+	if req.Provider == "poyo" {
+		if _, err := provider.PoyoModel(req.Key, req.TaskType); err != nil {
+			return domain.ModelDefinition{}, err
+		}
+		expectedProtocol = "poyo-" + req.TaskType
+	} else if req.Provider == "aliyun" && (req.TaskType == "video" || req.TaskType == "image") {
+		expectedProtocol = "dashscope-" + req.TaskType
+	} else if req.Provider != "volcengine" {
+		return domain.ModelDefinition{}, fmt.Errorf("不支持该供应商与模型类型组合")
+	}
+	if req.Protocol == "" {
+		req.Protocol = expectedProtocol
+	}
 	if req.Protocol != expectedProtocol {
 		return domain.ModelDefinition{}, fmt.Errorf("%s 模型需要使用 %s 协议", req.TaskType, expectedProtocol)
 	}
-	if req.Provider != "volcengine" {
-		return domain.ModelDefinition{}, fmt.Errorf("当前基础版仅内置 volcengine 适配器")
-	}
+
 	if req.Inputs == nil {
 		req.Inputs = map[string][]string{"text": []string{"text"}, "image": []string{"image"}, "audio": []string{"audio"}, "video": []string{"image"}}[req.TaskType]
 	}

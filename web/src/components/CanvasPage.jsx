@@ -1,3 +1,6 @@
+import { GroupFrames, GroupTools } from "./CanvasGroups";
+import { useCanvasGroups } from "../hooks/useCanvasGroups";
+import { bounds, resize as resizeFrame } from "../utils/canvasGroups";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -29,12 +32,17 @@ export default function CanvasPage() {
   const { id } = useParams();
   const { theme } = useTheme();
   const { t } = useLanguage();
-  const labels = { text: t("text"), image: t("image"), audio: t("audio"), video: t("video") };
+  const labels = {
+    text: t("text"),
+    image: t("image"),
+    audio: t("audio"),
+    video: t("video"),
+  };
   const navigate = useNavigate();
   const {
     queue,
     states: saveStates,
-    status: saveStatus,
+    status: nodeSaveStatus,
     drafts,
   } = useAutosave(id);
   const [loaded, setLoaded] = useState(false);
@@ -100,6 +108,49 @@ export default function CanvasPage() {
     }),
     [],
   );
+  const gm = useCanvasGroups({
+    nodes,
+    setNodes,
+    workspaceId: id,
+    queue,
+    notify: showMessage,
+    rawRef,
+    clear: () => {
+      setSelectedId(null);
+      setEdges((list) => list.map((edge) => ({ ...edge, selected: false })));
+      setContextMenu((menu) => ({ ...menu, visible: false }));
+      setNodeMenu((menu) => ({ ...menu, visible: false }));
+    },
+    merge: (created, links) => {
+      for (const node of created) rawRef.current.set(String(node.id), node);
+      edgeRef.current = [...edgeRef.current, ...links];
+      setNodes((list) => [...list, ...created.map(toFlowNode)]);
+      setEdges((list) => [
+        ...list,
+        ...links.map((edge) => ({
+          id: String(edge.id),
+          source: String(edge.fromNodeId),
+          target: String(edge.toNodeId),
+          markerEnd: { type: "arrowclosed" },
+        })),
+      ]);
+    },
+  });
+  const saveStatus =
+    nodeSaveStatus === "error" || gm.status === "saved"
+      ? nodeSaveStatus
+      : gm.status;
+  const groupMenuItem = gm.selected.length > 1 && (
+    <button
+      onClick={() => {
+        gm.create();
+        setContextMenu((menu) => ({ ...menu, visible: false }));
+        setNodeMenu((menu) => ({ ...menu, visible: false }));
+      }}
+    >
+      {t("groupName")}
+    </button>
+  );
   useEffect(() => {
     let live = true;
     Promise.all([api.graph(id), api.models(), api.status()])
@@ -115,7 +166,11 @@ export default function CanvasPage() {
           const normalizedDraft =
             node.nodeType === "text" &&
             !Object.prototype.hasOwnProperty.call(draft, "content")
-              ? { ...draft, content: draft.prompt ?? node.content, prompt: node.prompt }
+              ? {
+                  ...draft,
+                  content: draft.prompt ?? node.content,
+                  prompt: node.prompt,
+                }
               : draft;
           const result = {
             ...node,
@@ -128,7 +183,9 @@ export default function CanvasPage() {
         rawRef.current = new Map(
           restored.map((node) => [String(node.id), node]),
         );
-        setNodes(restored.map(toFlowNode));
+        const items = restored.map(toFlowNode);
+        setNodes(items);
+        gm.load(graph.groupState, items);
         setEdges(
           graph.edges.map((edge) => ({
             id: String(edge.id),
@@ -156,7 +213,11 @@ export default function CanvasPage() {
         setConnection("connected");
         setTasks(snapshot.tasks);
         setConcurrency(snapshot.concurrency);
-        setStatus((current) => ({ ...current, ready: snapshot.configured }));
+        setStatus((current) => ({
+          ...current,
+          ready: snapshot.configured,
+          model: { ...current?.model, ...snapshot.providers },
+        }));
         const updates = new Map(
           snapshot.nodes.map((node) => [String(node.id), node]),
         );
@@ -225,7 +286,8 @@ export default function CanvasPage() {
     [setNodes, queue],
   );
   const save = useCallback(
-    (nodeId) => queue.flush(nodeId).catch((error) => showMessage(error.message)),
+    (nodeId) =>
+      queue.flush(nodeId).catch((error) => showMessage(error.message)),
     [queue],
   );
   const changeAndSave = useCallback(
@@ -285,7 +347,12 @@ export default function CanvasPage() {
   );
   const createNode = useCallback(
     async (type, point, sourceId = null, assetId = null, title = "") => {
-      const model = models.find((item) => item.taskType === type);
+      const candidates = models.filter((item) => item.taskType === type);
+      const model =
+        type === "audio" && assetId
+          ? null
+          : candidates.find((item) => status?.model?.[item.provider]) ||
+            candidates[0];
       const created = await api.createNode(id, {
         nodeType: type,
         title: title || t("newNode", { type: labels[type] }),
@@ -316,7 +383,7 @@ export default function CanvasPage() {
       }
       return created;
     },
-    [id, models, addLocalNode, setEdges, t],
+    [id, models, status, addLocalNode, setEdges, t],
   );
   const duplicate = useCallback(
     async (nodeId) => {
@@ -367,17 +434,24 @@ export default function CanvasPage() {
         await queue.flushAll();
         const raw = rawRef.current.get(key);
         if (!raw) return;
+        const candidates = models.filter(
+          (model) => model.taskType === raw.nodeType,
+        );
+        const model =
+          candidates.find((item) => item.key === raw.modelKey) ||
+          candidates.find((item) => status?.model?.[item.provider]) ||
+          candidates[0];
+        if (!model || (raw.modelKey && model.key !== raw.modelKey)) return;
         const params = {
-          ...(models.find((model) => model.key === raw.modelKey)?.defaults ||
-            {}),
-          ...JSON.parse(raw.params || "{}"),
+          ...model.defaults,
+          ...(model.key === raw.modelKey ? JSON.parse(raw.params || "{}") : {}),
         };
         const inputNodeIds = edgeRef.current
           .filter((edge) => String(edge.toNodeId) === key)
           .map((edge) => edge.fromNodeId);
         const session = await api.runNode(nodeId, {
           prompt: raw.prompt,
-          modelKey: raw.modelKey,
+          modelKey: model.key,
           params,
           inputNodeIds,
         });
@@ -409,11 +483,12 @@ export default function CanvasPage() {
         });
       }
     },
-    [queue, models, setNodes],
+    [queue, models, status, setNodes],
   );
   const leave = async (destination) => {
     try {
       await queue.flushAll();
+      await gm.flush();
       navigate(destination);
     } catch {
       showMessage(t("unsavedLeave"));
@@ -425,6 +500,8 @@ export default function CanvasPage() {
       event.stopPropagation();
       const flowNode = nodes.find((node) => node.id === String(nodeId));
       if (!flowNode) return;
+      const group = gm.membership.get(String(nodeId))?.g;
+      if (group?.locked) return;
       const start = {
           x: event.clientX,
           y: event.clientY,
@@ -459,33 +536,73 @@ export default function CanvasPage() {
         window.removeEventListener("pointerup", up);
         const raw = rawRef.current.get(String(nodeId));
         if (raw) queue.change(nodeId, nodePayload(raw));
+        if (group && raw) {
+          const min = bounds(
+            [
+              {
+                position: flowNode.position,
+                width: raw.width,
+                height: raw.height,
+              },
+            ],
+            16,
+          );
+          gm.patch(group, resizeFrame(group, "nw", 0, 0, min));
+        }
         save(nodeId);
       };
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
     },
-    [nodes, queue, save, setNodes],
+    [nodes, queue, save, setNodes, gm],
   );
 
   const displayedNodes = useMemo(
     () =>
-      nodes.map((item) => ({
-        ...item,
-        draggable: !item.data?.editing,
-        selected: Boolean(item.selected || item.id === selectedId),
-        data: {
-          ...item.data,
-          node: rawRef.current.get(item.id) || item.data.node,
-          change: patchLocal,
-          save,
-          resize,
-          editing: setNodeEditing,
-          copy: duplicate,
-          history: openHistory,
-          saveState: saveStates[item.id]?.status || "saved",
-        },
-      })),
+      nodes.map((item) => {
+        const member = gm.membership.get(item.id),
+          group = member?.g;
+        const moved = gm.motion?.ids.has(item.id);
+        return {
+          ...item,
+          hidden: Boolean(group?.collapsed),
+          position: moved
+            ? {
+                x: item.position.x + gm.motion.dx,
+                y: item.position.y + gm.motion.dy,
+              }
+            : item.position,
+          className: group ? "cg-member" : "",
+          style: group
+            ? {
+                ...item.style,
+                "--cg-index": JSON.stringify(String(member.i + 1)),
+                "--cg-color": group.color,
+              }
+            : item.style,
+          deletable: !group?.locked,
+          draggable:
+            !spacePressed && !gm.busy && !group?.locked && !item.data?.editing,
+          selected: Boolean(item.selected || item.id === selectedId),
+          data: {
+            ...item.data,
+            node: rawRef.current.get(item.id) || item.data.node,
+            change: patchLocal,
+            save,
+            resize,
+            editing: setNodeEditing,
+            copy: duplicate,
+            history: openHistory,
+            locked: group?.locked,
+            saveState: saveStates[item.id]?.status || "saved",
+          },
+        };
+      }),
     [
+      gm.membership,
+      gm.motion,
+      gm.busy,
+      spacePressed,
       nodes,
       patchLocal,
       resize,
@@ -503,6 +620,7 @@ export default function CanvasPage() {
     ),
     selectedModel =
       selectedModels.find((model) => model.key === selectedNode?.modelKey) ||
+      selectedModels.find((item) => status?.model?.[item.provider]) ||
       selectedModels[0];
   let selectedParams = { ...(selectedModel?.defaults || {}) };
   try {
@@ -540,7 +658,9 @@ export default function CanvasPage() {
     );
   };
   const dragStop = (_, flowNode, dragged) => {
-    for (const node of dragged?.length ? dragged : [flowNode]) {
+    const items = dragged?.length ? dragged : [flowNode];
+    if (gm.groups.length && gm.drop(items)) return;
+    for (const node of items) {
       patchLocal(node.id, { posX: node.position.x, posY: node.position.y });
       save(node.id);
     }
@@ -565,7 +685,8 @@ export default function CanvasPage() {
   };
   const openNodeMenu = (event, node) => {
     event.preventDefault();
-    setSelectedId(node.id);
+    gm.setActive(null);
+    if (gm.selected.length < 2) setSelectedId(node.id);
     setNodeMenu({
       visible: true,
       mode: "root",
@@ -639,12 +760,14 @@ export default function CanvasPage() {
         <button className="back" onClick={() => leave("/")}>
           ←
         </button>
-        <Brand app={status?.app} compact />
+        <Brand app={status?.app} compact onHome={() => leave("/")} />
         <div className="project-name">{workspace?.name || t("loading")}</div>
         <button
           className={`autosave-status ${saveStatus}`}
           onClick={() =>
-            queue.flushAll().catch((error) => showMessage(error.message))
+            Promise.all([queue.flushAll(), gm.flush()]).catch((error) =>
+              showMessage(error.message),
+            )
           }
           title={t("retrySaveTitle")}
           aria-live="polite"
@@ -669,14 +792,20 @@ export default function CanvasPage() {
           {connection === "connected" ? t("realtime") : t("reconnecting")}
         </span>
         <div className="canvas-actions">
-          <button onClick={() => setPanel({ type: "assets" })}>{t("assetLibrary")}</button>
+          <button onClick={() => setPanel({ type: "assets" })}>
+            {t("assetLibrary")}
+          </button>
           <button onClick={() => setPanel({ type: "queue" })}>
             {t("taskQueue")}{" "}
             {tasks.filter((task) => isRunning(task.status)).length || ""}
           </button>
           <button onClick={() => leave("/settings")}>{t("settings")}</button>
-          <button onClick={() => leave("/settings/models")}>{t("models")}</button>
-          <button onClick={() => uploadRef.current?.click()}>{t("uploadAsset")}</button>
+          <button onClick={() => leave("/settings/models")}>
+            {t("models")}
+          </button>
+          <button onClick={() => uploadRef.current?.click()}>
+            {t("uploadAsset")}
+          </button>
           <input
             ref={uploadRef}
             type="file"
@@ -690,7 +819,10 @@ export default function CanvasPage() {
         <div className={`ready-dot ${status?.ready ? "ok" : ""}`} />
       </header>
       {message && (
-        <div className={`canvas-message ${messageKind}`} onClick={() => showMessage("")}>
+        <div
+          className={`canvas-message ${messageKind}`}
+          onClick={() => showMessage("")}
+        >
           {message}
         </div>
       )}
@@ -729,6 +861,19 @@ export default function CanvasPage() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={connect}
+          onNodeDragStart={() => gm.setActive(null)}
+          onSelectionStart={() => {
+            gm.setActive(null);
+            setSelectedId(null);
+            if (nodes.some((node) => node.dragging)) {
+              setNodes((list) =>
+                list.map((node) => node.dragging ? { ...node, dragging: false } : node),
+              );
+            }
+          }}
+          onNodeDrag={(_, node, items) => {
+            if (gm.groups.length) gm.drag(items?.length ? items : [node]);
+          }}
           onNodeDragStop={dragStop}
           onNodesDelete={(removed) =>
             removed.forEach((node) => remove(node.id))
@@ -738,16 +883,19 @@ export default function CanvasPage() {
             setSelectedId(selected.length === 1 ? selected[0].id : null)
           }
           onNodeClick={(_, node) => {
+            gm.setActive(null);
             setSelectedId(node.id);
             setContextMenu((menu) => ({ ...menu, visible: false }));
             setNodeMenu((menu) => ({ ...menu, visible: false }));
           }}
           onPaneClick={() => {
+            gm.setActive(null);
             setSelectedId(null);
             setContextMenu((menu) => ({ ...menu, visible: false }));
             setNodeMenu((menu) => ({ ...menu, visible: false }));
           }}
           onPaneContextMenu={openPaneMenu}
+          onSelectionContextMenu={openPaneMenu}
           onNodeContextMenu={openNodeMenu}
           onConnectStart={(_, params) => {
             connectRef.current =
@@ -788,10 +936,16 @@ export default function CanvasPage() {
           maxZoom={3}
           onMove={(_, next) => setViewportState(next)}
           fitView
-          fitViewOptions={{ maxZoom: 1 }}
+          fitViewOptions={{ maxZoom: 1, includeHiddenNodes: true }}
           proOptions={{ hideAttribution: true }}
           deleteKeyCode={["Backspace", "Delete"]}
         >
+          <GroupFrames
+            model={gm}
+            zoom={viewport.zoom}
+            disabled={gm.busy}
+            pan={spacePressed}
+          />
           <Background
             variant="dots"
             gap={20}
@@ -801,6 +955,29 @@ export default function CanvasPage() {
             }
           />
         </ReactFlow>
+        <GroupTools
+          key={gm.active || "none"}
+          model={gm}
+          viewport={viewport}
+          models={models}
+          edges={edges}
+          download={async (group) => {
+            try {
+              await gm.flush();
+              const link = document.createElement("a");
+              link.href =
+                "/api/v1/workspaces/" +
+                id +
+                "/groups/" +
+                group.id +
+                "/download";
+              link.download = group.name + ".zip";
+              link.click();
+            } catch (err) {
+              showMessage(err.message);
+            }
+          }}
+        />
       </div>
       <div className="canvas-scale">
         <span>{Math.round(viewport.zoom * 100)}%</span>
@@ -821,7 +998,9 @@ export default function CanvasPage() {
         <aside className="node-inspector">
           <div className="inspector-head">
             <div>
-              <small>{t("nodeType", { type: labels[selectedNode.nodeType] })}</small>
+              <small>
+                {t("nodeType", { type: labels[selectedNode.nodeType] })}
+              </small>
               <input
                 value={selectedNode.title || ""}
                 onChange={(event) =>
@@ -833,228 +1012,334 @@ export default function CanvasPage() {
             <button onClick={() => setSelectedId(null)}>×</button>
           </div>
           <div className="inspector-utilities">
-            <button onClick={() => duplicate(selectedId)}>{t("copyNode")}</button>
-            <button onClick={() => openHistory(selectedId)}>{t("generationHistory")}</button>
-            {selectedNode.currentAssetId && selectedNode.asset?.storageProvider === "local" && (
-              <a href={api.downloadURL(selectedNode.currentAssetId)} download>
-                ↓ {t("downloadResult")}
-              </a>
+            <button onClick={() => duplicate(selectedId)}>
+              {t("copyNode")}
+            </button>
+            <button onClick={() => openHistory(selectedId)}>
+              {t("generationHistory")}
+            </button>
+            {selectedNode.currentAssetId &&
+              selectedNode.asset?.storageProvider === "local" && (
+                <a href={api.downloadURL(selectedNode.currentAssetId)} download>
+                  ↓ {t("downloadResult")}
+                </a>
+              )}
+            {selectedNode.asset?.storageProvider === "volcengine" && (
+              <span className="trusted-asset-label">{t("trustedAsset")}</span>
             )}
-            {selectedNode.asset?.storageProvider === "volcengine" && <span className="trusted-asset-label">{t("trustedAsset")}</span>}
           </div>
-          {selectedNode.nodeType === "audio" && !AUDIO_GENERATION_ENABLED ? (
+          {selectedNode.nodeType === "audio" &&
+          !AUDIO_GENERATION_ENABLED &&
+          (!selectedModels.length || selectedNode.currentAssetId) ? (
             <p className="inspector-notice">{t("audioUploadOnly")}</p>
           ) : (
             <>
-          <label>
-            {t("model")}
-            <ModelSelect
-              label={t("model")}
-              options={selectedModels}
-              value={selectedNode.modelKey || selectedModel?.key || ""}
-              onChange={(modelKey) =>
-                changeAndSave(selectedId, { modelKey })
-              }
-            />
-          </label>
-          <label>
-            {t("prompt")}
-            <textarea
-              value={selectedNode.prompt || ""}
-              onChange={(event) =>
-                patchLocal(selectedId, { prompt: event.target.value })
-              }
-              onBlur={() => save(selectedId)}
-              placeholder={t("promptPlaceholder")}
-            />
-          </label>
-          {selectedModel?.options?.ratio?.length > 0 && (
-            <label>
-              {t("ratio")}
-              <select
-                value={selectedParams.ratio || ""}
-                onChange={(event) =>
-                  changeParam(selectedId, "ratio", event.target.value)
-                }
-              >
-                {selectedModel.options.ratio.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {selectedModel?.options?.resolution?.length > 0 && (
-            <label>
-              {t("resolution")}
-              <select
-                value={selectedParams.resolution || ""}
-                onChange={(event) =>
-                  changeParam(selectedId, "resolution", event.target.value)
-                }
-              >
-                {selectedModel.options.resolution.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {selectedModel?.options?.duration?.length > 0 && (
-            <label>
-              {t("duration")}
-              <select
-                value={selectedParams.duration || ""}
-                onChange={(event) =>
-                  changeParam(
-                    selectedId,
-                    "duration",
-                    Number(event.target.value),
-                  )
-                }
-              >
-                {selectedModel.options.duration.map((value) => (
-                  <option key={value} value={value}>
-                    {t("seconds", { value })}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {selectedModel?.options?.temperature?.length > 0 && (
-            <label>
-              {t("temperature")}
-              <select
-                value={selectedParams.temperature ?? ""}
-                onChange={(event) =>
-                  changeParam(selectedId, "temperature", Number(event.target.value))
-                }
-              >
-                {selectedModel.options.temperature.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {selectedModel?.options?.maxTokens?.length > 0 && (
-            <label>
-              {t("maxTokens")}
-              <select
-                value={selectedParams.maxTokens ?? ""}
-                onChange={(event) =>
-                  changeParam(selectedId, "maxTokens", Number(event.target.value))
-                }
-              >
-                {selectedModel.options.maxTokens.map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {selectedModel?.options?.thinking?.length > 0 && (
-            <label>
-              {t("thinkingMode")}
-              <select
-                value={selectedParams.thinking || "disabled"}
-                onChange={(event) =>
-                  changeParam(selectedId, "thinking", event.target.value)
-                }
-              >
-                {selectedModel.options.thinking.map((value) => (
-                  <option key={value} value={value}>
-                    {t(
-                      {
-                        disabled: "thinkingDisabled",
-                        auto: "thinkingAuto",
-                        enabled: "thinkingEnabled",
-                      }[value] || value,
-                    )}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {["responseFormat", "sampleRate", "speechRate", "loudnessRate", "pitchRate"].map(
-            (parameter) =>
-              selectedModel?.options?.[parameter]?.length > 0 && (
-                <label key={parameter}>
-                  {t(parameter)}
+              <label>
+                {t("model")}
+                <ModelSelect
+                  label={t("model")}
+                  options={selectedModels}
+                  value={selectedNode.modelKey || selectedModel?.key || ""}
+                  onChange={(modelKey) =>
+                    changeAndSave(selectedId, {
+                      modelKey,
+                      params: JSON.stringify(
+                        selectedModels.find((m) => m.key === modelKey)
+                          ?.defaults || {},
+                      ),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {t("prompt")}
+                <textarea
+                  value={selectedNode.prompt || ""}
+                  onChange={(event) =>
+                    patchLocal(selectedId, { prompt: event.target.value })
+                  }
+                  onBlur={() => save(selectedId)}
+                  placeholder={t("promptPlaceholder")}
+                />
+              </label>
+              {selectedModel?.options?.ratio?.length > 0 && (
+                <label>
+                  {t("ratio")}
                   <select
-                    value={selectedParams[parameter] ?? ""}
+                    value={selectedParams.ratio || ""}
                     onChange={(event) =>
-                      changeParam(
-                        selectedId,
-                        parameter,
-                        parameter === "responseFormat"
-                          ? event.target.value
-                          : Number(event.target.value),
-                      )
+                      changeParam(selectedId, "ratio", event.target.value)
                     }
                   >
-                    {selectedModel.options[parameter].map((value) => (
-                      <option key={value} value={value}>{value}</option>
+                    {selectedModel.options.ratio.map((value) => (
+                      <option key={value}>{value}</option>
                     ))}
                   </select>
                 </label>
-              ),
-          )}
-          <button
-            className="inspector-run"
-            disabled={
-              !status?.ready ||
-              submitting.has(selectedId) ||
-              isRunning(selectedNode.generation?.status) ||
-              !selectedModel
-            }
-            onClick={() => run(selectedId)}
-          >
-            {submitting.has(selectedId)
-              ? t("submitting")
-              : isRunning(selectedNode.generation?.status)
-                ? t("generating")
-                : t("startGeneration")}
-          </button>
-          {selectedNode.generation?.status === "failed" && (
-            <p className="inspector-error">
-              {selectedNode.generation.errorMessage}
-            </p>
-          )}
+              )}
+              {selectedModel?.options?.resolution?.length > 0 && (
+                <label>
+                  {t("resolution")}
+                  <select
+                    value={selectedParams.resolution || ""}
+                    onChange={(event) =>
+                      changeParam(selectedId, "resolution", event.target.value)
+                    }
+                  >
+                    {selectedModel.options.resolution.map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedModel?.options?.duration?.length > 0 && (
+                <label>
+                  {t("duration")}
+                  <select
+                    value={selectedParams.duration || ""}
+                    onChange={(event) =>
+                      changeParam(
+                        selectedId,
+                        "duration",
+                        Number(event.target.value),
+                      )
+                    }
+                  >
+                    {selectedModel.options.duration.map((value) => (
+                      <option key={value} value={value}>
+                        {value === -1 ? t("autoSize") : t("seconds", { value })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedModel?.options?.temperature?.length > 0 && (
+                <label>
+                  {t("temperature")}
+                  <select
+                    value={selectedParams.temperature ?? ""}
+                    onChange={(event) =>
+                      changeParam(
+                        selectedId,
+                        "temperature",
+                        Number(event.target.value),
+                      )
+                    }
+                  >
+                    {selectedModel.options.temperature.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedModel?.options?.maxTokens?.length > 0 && (
+                <label>
+                  {t("maxTokens")}
+                  <select
+                    value={selectedParams.maxTokens ?? ""}
+                    onChange={(event) =>
+                      changeParam(
+                        selectedId,
+                        "maxTokens",
+                        Number(event.target.value),
+                      )
+                    }
+                  >
+                    {selectedModel.options.maxTokens.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedModel?.options?.thinking?.length > 0 && (
+                <label>
+                  {t("thinkingMode")}
+                  <select
+                    value={selectedParams.thinking || "disabled"}
+                    onChange={(event) =>
+                      changeParam(selectedId, "thinking", event.target.value)
+                    }
+                  >
+                    {selectedModel.options.thinking.map((value) => (
+                      <option key={value} value={value}>
+                        {t(
+                          {
+                            disabled: "thinkingDisabled",
+                            auto: "thinkingAuto",
+                            enabled: "thinkingEnabled",
+                          }[value] || value,
+                        )}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedNode.modelKey &&
+                selectedModel?.key !== selectedNode.modelKey && (
+                  <p>{t("reselectModel")}</p>
+                )}
+              {selectedModel && !status?.model?.[selectedModel.provider] && (
+                <a href="/settings">
+                  {t(selectedModel.provider)} · {t("notConfigured")} →
+                </a>
+              )}
+              {selectedModel?.provider === "poyo" &&
+                ["image", "video"].includes(selectedNode.nodeType) && (
+                  <p className="inspector-notice">
+                    {t(
+                      status?.model?.poyoUpload
+                        ? "poyoUploadHelp"
+                        : "poyoDisabled",
+                    )}
+                  </p>
+                )}
+              {[
+                "size",
+                "background",
+                "media_mode",
+                "generate_audio",
+                "instrumental",
+                "sound",
+                "quality",
+                "version",
+                "character_orientation",
+              ].map((parameter) => {
+                const values = selectedModel?.options?.[parameter];
+                if (!Array.isArray(values) || !values.length) return null;
+                return (
+                  <label key={parameter}>
+                    {t(parameter)}
+                    <select
+                      value={String(selectedParams[parameter] ?? values[0])}
+                      onChange={(event) =>
+                        changeParam(
+                          selectedId,
+                          parameter,
+                          values[event.target.selectedIndex],
+                        )
+                      }
+                    >
+                      {values.map((value) => (
+                        <option key={String(value)} value={String(value)}>
+                          {value === "auto" ? t("autoSize") : t(String(value))}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
+              {[
+                "responseFormat",
+                "sampleRate",
+                "speechRate",
+                "loudnessRate",
+                "pitchRate",
+              ].map(
+                (parameter) =>
+                  selectedModel?.options?.[parameter]?.length > 0 && (
+                    <label key={parameter}>
+                      {t(parameter)}
+                      <select
+                        value={selectedParams[parameter] ?? ""}
+                        onChange={(event) =>
+                          changeParam(
+                            selectedId,
+                            parameter,
+                            parameter === "responseFormat"
+                              ? event.target.value
+                              : Number(event.target.value),
+                          )
+                        }
+                      >
+                        {selectedModel.options[parameter].map((value) => (
+                          <option key={value} value={value}>
+                            {value}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ),
+              )}
+              <button
+                className="inspector-run"
+                disabled={
+                  !status?.ready ||
+                  !status?.model?.[selectedModel?.provider] ||
+                  (selectedNode.modelKey &&
+                    selectedModel?.key !== selectedNode.modelKey) ||
+                  submitting.has(selectedId) ||
+                  isRunning(selectedNode.generation?.status) ||
+                  !selectedModel
+                }
+                onClick={() => run(selectedId)}
+              >
+                {submitting.has(selectedId)
+                  ? t("submitting")
+                  : isRunning(selectedNode.generation?.status)
+                    ? t("generating")
+                    : t("startGeneration")}
+              </button>
+              {selectedNode.generation?.status === "failed" && (
+                <p className="inspector-error">
+                  {selectedNode.generation.errorMessage}
+                </p>
+              )}
             </>
           )}
         </aside>
       )}
       {panel?.type === "assets" ? (
-        <AssetLibraryPanel onClose={() => setPanel(null)} onAdd={async (item) => {
-          const bounds = wrapperRef.current?.getBoundingClientRect();
-          const point = flowRef.current?.screenToFlowPosition({ x: (bounds?.left || 0) + (bounds?.width || 800) / 2, y: (bounds?.top || 0) + (bounds?.height || 600) / 2 }) || { x: 100, y: 100 };
-          const created = await api.importLibraryAsset(id, { ...item, posX: point.x, posY: point.y });
-          addLocalNode(created); setPanel(null); showMessage(t("assetAddedToCanvas"), "success");
-        }} />
-      ) : panel && (
-        <TaskPanel
-          tasks={tasks}
-          connection={connection}
-          concurrency={concurrency}
-          historyNode={
-            panel.type === "history" ? rawRef.current.get(panel.nodeId) : null
-          }
+        <AssetLibraryPanel
           onClose={() => setPanel(null)}
-          onLocate={(nodeId) => {
-            const key = String(nodeId);
-            if (!rawRef.current.has(key)) {
-              showMessage(t("deletedNodeHistory"));
-              return;
-            }
-            setSelectedId(key);
-            setNodes((list) =>
-              list.map((node) => ({ ...node, selected: node.id === key })),
-            );
-            flowRef.current?.fitView({
-              nodes: [{ id: key }],
-              maxZoom: 1,
-              padding: 0.5,
-              duration: 200,
+          onAdd={async (item) => {
+            const bounds = wrapperRef.current?.getBoundingClientRect();
+            const point = flowRef.current?.screenToFlowPosition({
+              x: (bounds?.left || 0) + (bounds?.width || 800) / 2,
+              y: (bounds?.top || 0) + (bounds?.height || 600) / 2,
+            }) || { x: 100, y: 100 };
+            const created = await api.importLibraryAsset(id, {
+              ...item,
+              posX: point.x,
+              posY: point.y,
             });
+            addLocalNode(created);
+            setPanel(null);
+            showMessage(t("assetAddedToCanvas"), "success");
           }}
         />
+      ) : (
+        panel && (
+          <TaskPanel
+            tasks={tasks}
+            connection={connection}
+            concurrency={concurrency}
+            historyNode={
+              panel.type === "history" ? rawRef.current.get(panel.nodeId) : null
+            }
+            onClose={() => setPanel(null)}
+            onLocate={(nodeId) => {
+              const key = String(nodeId);
+              if (!rawRef.current.has(key)) {
+                showMessage(t("deletedNodeHistory"));
+                return;
+              }
+              setSelectedId(key);
+              setNodes((list) =>
+                list.map((node) => ({ ...node, selected: node.id === key })),
+              );
+              flowRef.current?.fitView({
+                nodes: [{ id: key }],
+                maxZoom: 1,
+                padding: 0.5,
+                duration: 200,
+              });
+            }}
+          />
+        )
       )}
       {contextMenu.visible && (
         <div
@@ -1064,6 +1349,7 @@ export default function CanvasPage() {
         >
           {contextMenu.mode === "root" ? (
             <>
+              {groupMenuItem}
               <button onClick={() => uploadRef.current?.click()}>
                 {t("uploadAsset")}
               </button>
@@ -1083,7 +1369,10 @@ export default function CanvasPage() {
               {[
                 "video",
                 "image",
-                ...(AUDIO_GENERATION_ENABLED ? ["audio"] : []),
+                ...(AUDIO_GENERATION_ENABLED ||
+                models.some((m) => m.taskType === "audio")
+                  ? ["audio"]
+                  : []),
                 "text",
               ].map((type) => (
                 <button key={type} onClick={() => selectContextType(type)}>
@@ -1110,6 +1399,7 @@ export default function CanvasPage() {
         >
           {nodeMenu.mode === "root" ? (
             <>
+              {groupMenuItem}
               <button
                 onClick={() =>
                   setNodeMenu((menu) => ({ ...menu, mode: "rename" }))
@@ -1144,6 +1434,7 @@ export default function CanvasPage() {
               <hr />
               <button
                 className="danger"
+                disabled={gm.membership.get(nodeMenu.nodeId)?.g.locked}
                 onClick={() => {
                   if (confirm(t("confirmDeleteNode"))) remove(nodeMenu.nodeId);
                   setNodeMenu((menu) => ({ ...menu, visible: false }));

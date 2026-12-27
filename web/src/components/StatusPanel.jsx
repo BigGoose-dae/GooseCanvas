@@ -14,16 +14,14 @@ export default function StatusPanel({ status }) {
         <small>{t("modelAccess")}</small>
         <strong>{t(configured ? "modelKeyConfigured" : "modelKeyMissing")}</strong>
         <span>
-          {t(
-            configured
-              ? "modelKeyConfiguredDescription"
-              : "modelKeyMissingDescription",
-          )}
+          {["volcengine", "aliyun", "poyo"].map(key =>
+            t(key) + " · " + t(status.model?.[key] ? "keySaved" : "notConfigured")
+          ).join("　/　")}
         </span>
       </div>
       <div className="model-key-meta">
         <span>
-          <i /> {configured ? t("available") : t("actionRequired")}
+          <i /> {configured ? t("keySaved") : t("actionRequired")}
         </span>
         {status.storage?.status === "error" && (
           <em title={status.storage?.message || ""}>{t("storageUnavailable")}</em>

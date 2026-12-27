@@ -7,10 +7,17 @@ import LanguageToggle from "./LanguageToggle";
 import { useLanguage } from "../i18n/LanguageContext";
 import { AUDIO_GENERATION_ENABLED } from "../features";
 
+const keyFields = ["apiKey", "aliyunKey", "poyoKey"];
+const emptySecrets = {
+  apiKey: "", aliyunKey: "", poyoKey: "", audioApiKey: "", audioAppId: "",
+  audioAccessKey: "", assetsAccessKey: "", assetsSecretKey: "",
+};
+
 export default function SystemSettings() {
   const navigate = useNavigate();
   const { t } = useLanguage();
   const [form, setForm] = useState(null);
+  const [keysSaved, setKeysSaved] = useState(false);
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -20,24 +27,37 @@ export default function SystemSettings() {
     api
       .settings()
       .then((data) =>
-        setForm({ ...data, apiKey: "", audioApiKey: "", audioAppId: "", audioAccessKey: "", assetsAccessKey: "", assetsSecretKey: "" }),
+        setForm({ ...data, ...emptySecrets }),
       )
       .catch((err) => setError(err.message));
   }, []);
   const change = (key, value) => {
     setForm((current) => ({ ...current, [key]: value }));
+    setKeysSaved(false);
     setSaved("");
     setTestResult(null);
   };
-  const save = async (event) => {
+  const save = async (event, keysOnly = false) => {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setKeysSaved(false);
     setSaved("");
     try {
-      const data = await api.saveSettings(form);
-      setForm({ ...data, apiKey: "", audioApiKey: "", audioAppId: "", audioAccessKey: "", assetsAccessKey: "", assetsSecretKey: "" });
-      setSaved(t("settingsSaved"));
+      const keys = Object.fromEntries(keyFields.map(key => [key, form[key].trim()]).filter(([, value]) => value));
+      const data = await api.saveSettings(keysOnly ? keys : form);
+      if (keysOnly) {
+        const next = { ...form };
+        for (const key of keyFields) {
+          next[key] = "";
+          next[key + "Configured"] = data[key + "Configured"];
+        }
+        setForm(next);
+        setKeysSaved(true);
+      } else {
+        setForm({ ...data, ...emptySecrets });
+        setSaved(t("settingsSaved"));
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -46,7 +66,10 @@ export default function SystemSettings() {
   };
   const test = async () => {
     setTesting(true); setError(""); setTestResult(null);
-    try { setTestResult(await api.testConnection(form)); }
+    try {
+      const { apiKey, baseUrl, assetsAccessKey, assetsSecretKey, assetsBaseUrl, assetsProjectName } = form;
+      setTestResult(await api.testConnection({ apiKey, baseUrl, assetsAccessKey, assetsSecretKey, assetsBaseUrl, assetsProjectName }));
+    }
     catch (err) { setError(err.message); }
     finally { setTesting(false); }
   };
@@ -99,6 +122,17 @@ export default function SystemSettings() {
         ) : (
           <form onSubmit={save} className="system-settings-form">
             <fieldset disabled={busy}>
+              <legend>{t("modelAccess")}</legend>
+              {secret("apiKey", t("arkApiKey"))}
+              {secret("aliyunKey", t("aliyun") + " · DashScope API Key")}
+              {secret("poyoKey", "PoYo API Key")}
+              <div className="settings-inline-actions">
+                <button type="button" disabled={!keyFields.some(key => form[key].trim())}
+                  onClick={event => save(event, true)}>{t("saveKeys")}</button>
+                {keysSaved && <p role="status" className="form-saved">{t("keysSaved")}</p>}
+              </div>
+            </fieldset>
+            <fieldset disabled={busy}>
               <legend>
                 <b>01</b> {t("basicSettings")}
               </legend>
@@ -113,10 +147,9 @@ export default function SystemSettings() {
             </fieldset>
             <fieldset disabled={busy}>
               <legend>
-                <b>02</b> {t("imageVideoGeneration")}
+                <b>02</b> {t("volcengine")}
               </legend>
               <p>{t("apiKeyHelp")}</p>
-              {secret("apiKey", t("arkApiKey"))}
               <details>
                 <summary>{t("advancedConnection")}</summary>
                 <label>
@@ -140,6 +173,22 @@ export default function SystemSettings() {
                   {testResult.assetLibrary.configured && <p className={testResult.assetLibrary.ok ? "ok" : "failed"}>{testResult.assetLibrary.message}{testResult.assetLibrary.ok ? ` · ${t("remoteAssetCount", { count: testResult.assetLibrary.remoteCount })}` : ""}</p>}
                 </div>
               )}
+            </fieldset>
+            <fieldset disabled={busy}>
+              <legend>{t("aliyun")} · DashScope</legend>
+              <p>{t("aliyunHelp")}</p>
+              <label>{t("aliyunWorkspace")}
+                <input value={form.aliyunWorkspace || ""} onChange={(event) => change("aliyunWorkspace", event.target.value.trim())} />
+              </label>
+            </fieldset>
+            <fieldset disabled={busy}>
+              <legend>PoYo</legend>
+              <p>{t("poyoHelp")}</p>
+              <label className="poyo-upload">
+                <input type="checkbox" checked={!!form.poyoUpload} onChange={event => change("poyoUpload", event.target.checked)} />
+                {t("poyoUpload")}
+              </label>
+              <p>{t("poyoUploadHelp")}</p>
             </fieldset>
             <fieldset disabled={busy}>
               <legend><b>{AUDIO_GENERATION_ENABLED ? "04" : "03"}</b> {t("trustedAssetLibrary")}</legend>

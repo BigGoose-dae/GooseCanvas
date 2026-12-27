@@ -83,7 +83,7 @@ func (e *Engine) Wait() { e.wg.Wait() }
 
 func (e *Engine) dispatch(ctx context.Context) {
 	snap := e.snapshot()
-	if snap.Store == nil || (strings.TrimSpace(snap.Config.Volc.APIKey) == "" && !snap.Config.Volc.AudioConfigured()) {
+	if snap.Store == nil || len(snap.Config.Missing()) > 0 {
 		return
 	}
 	e.mu.Lock()
@@ -125,6 +125,11 @@ func (e *Engine) dispatch(ctx context.Context) {
 		go func() {
 			defer e.wg.Done()
 			worker := New(e.db, taskSnap.Store, taskSnap.Provider, taskSnap.Config)
+			if task.Provider == "aliyun" {
+				worker.provider = taskSnap.Aliyun
+			} else if task.Provider == "poyo" {
+				worker.provider = taskSnap.Poyo
+			}
 			worker.hub = e.hub
 			defer func() {
 				if recovered := recover(); recovered != nil {
@@ -255,6 +260,15 @@ func (e *Engine) buildRequest(ctx context.Context, session domain.GenerationSess
 		var asset domain.Asset
 		if err := e.db.First(&asset, row.AssetID).Error; err != nil {
 			return provider.Request{}, err
+		}
+		if _, poyo := e.provider.(*provider.Poyo); poyo {
+			var meta struct {
+				ProviderAssetID string `json:"providerAssetId"`
+			}
+			_ = json.Unmarshal([]byte(asset.Meta), &meta)
+			if asset.StorageProvider != "local" || meta.ProviderAssetID != "" {
+				return provider.Request{}, fmt.Errorf("火山可信素材不能上传到 PoYo，请使用普通本地素材")
+			}
 		}
 		if asset.StorageProvider == "volcengine" {
 			var metadata struct {

@@ -157,7 +157,7 @@ func (a *API) snapshot(wid uint64) (any, error) {
 		results = append(results, row)
 	}
 	cfg := a.current().Config
-	return gin.H{"tasks": queue, "nodes": results, "concurrency": cfg.Worker.Concurrency, "configured": len(cfg.Missing()) == 0}, nil
+	return gin.H{"tasks": queue, "nodes": results, "concurrency": cfg.Worker.Concurrency, "configured": len(cfg.Missing()) == 0, "providers": gin.H{"volcengine": cfg.Volc.APIKey != "", "aliyun": cfg.AliyunKey != "", "poyo": cfg.PoyoKey != "", "poyoUpload": cfg.PoyoUpload}}, nil
 }
 
 func (a *API) stream(c *gin.Context) {
@@ -283,7 +283,7 @@ func (a *API) retryGeneration(c *gin.Context) {
 		if err := tx.Where("session_id=?", id).First(&task).Error; err != nil {
 			return err
 		}
-		if original.TaskType == "audio" && !features.AudioGeneration && task.RetryMode != "archive" && task.RetryMode != "query" {
+		if original.TaskType == "audio" && task.Provider != "poyo" && !features.AudioGeneration && task.RetryMode != "archive" && task.RetryMode != "query" {
 			return fmt.Errorf("当前版本暂不开放音频模型生成，无法重新提交该任务")
 		}
 		if task.RetryMode == "archive" || task.RetryMode == "query" {

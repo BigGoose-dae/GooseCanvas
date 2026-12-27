@@ -55,7 +55,9 @@ func jsonCall(t *testing.T, r http.Handler, method, path string, body any) *http
 
 func TestSettingsPersistWithoutReturningSecrets(t *testing.T) {
 	a, r := featureAPI(t)
-	body := settingsRequest{AppName: "Friendly Canvas", BaseURL: "https://ark.example.invalid", APIKey: "private-api-key", AudioEndpoint: "https://speech.example.invalid/api/v3/tts/create", AudioAPIKey: "private-audio-key", Concurrency: 6, TimeoutMinutes: 45}
+	concurrency, timeout := 6, 45
+	boot := a.current().Config
+	body := settingsRequest{AppName: "Friendly Canvas", PoyoKey: "private-poyo-key", AliyunKey: "private-aliyun-key", BaseURL: "https://ark.example.invalid", APIKey: "private-api-key", AudioEndpoint: "https://speech.example.invalid/api/v3/tts/create", AudioAPIKey: "private-audio-key", Concurrency: &concurrency, TimeoutMinutes: &timeout}
 	response := jsonCall(t, r, "PUT", "/api/v1/settings", body)
 	if response.Code != 200 {
 		t.Fatalf("settings: %d %s", response.Code, response.Body.String())
@@ -65,32 +67,141 @@ func TestSettingsPersistWithoutReturningSecrets(t *testing.T) {
 	if !strings.HasPrefix(stored.Value, "aesgcm:v1:") || strings.Contains(stored.Value, "private-api-key") || strings.Contains(stored.Value, "private-audio-key") {
 		t.Fatal("configuration stored without encryption")
 	}
+	body.PoyoKey = ""
+	body.AliyunKey = ""
 	body.APIKey = ""
 	body.AudioAPIKey = ""
-	body.Concurrency = 3
+	concurrency = 3
 	if result := jsonCall(t, r, "PUT", "/api/v1/settings", body); result.Code != 200 {
 		t.Fatal(result.Body.String())
 	}
 	read := jsonCall(t, r, "GET", "/api/v1/settings", nil)
-	for _, secret := range []string{"private-api-key", "private-audio-key"} {
+	for _, secret := range []string{"private-poyo-key", "private-aliyun-key", "private-api-key", "private-audio-key"} {
 		if strings.Contains(read.Body.String(), secret) {
 			t.Fatal("secret leaked in settings response")
 		}
 	}
-	restarted, err := runtime.New(a.DB, a.Runtime.Snapshot().Config)
+	restarted, err := runtime.New(a.DB, boot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := restarted.Snapshot().Config
-	if cfg.Volc.APIKey != "private-api-key" || cfg.Volc.AudioAPIKey != "private-audio-key" || cfg.Volc.AudioEndpoint != body.AudioEndpoint || cfg.Worker.Concurrency != 3 {
+	if cfg.PoyoKey != "private-poyo-key" || cfg.AliyunKey != "private-aliyun-key" || cfg.Volc.APIKey != "private-api-key" || cfg.Volc.AudioAPIKey != "private-audio-key" || cfg.Volc.AudioEndpoint != body.AudioEndpoint || cfg.Worker.Concurrency != 3 {
 		t.Fatal("settings or retained secrets lost on restart")
 	}
-	body.Concurrency = 0
+	concurrency = 0
 	if result := jsonCall(t, r, "PUT", "/api/v1/settings", body); result.Code != 400 {
 		t.Fatal("invalid concurrency accepted")
 	}
 	if a.Runtime.Snapshot().Config.Worker.Concurrency != 3 {
 		t.Fatal("invalid setting mutated runtime")
+	}
+}
+
+func TestSingleKeySurvivesDatabaseReopen(t *testing.T) {
+	for _, tc := range []struct{ field, channel string }{{"poyoKey", "poyo"}, {"apiKey", "volcengine"}, {"aliyunKey", "aliyun"}} {
+		t.Run(tc.channel, func(t *testing.T) {
+			a, r := featureAPI(t)
+			boot := a.current().Config
+			secret := "test-only-" + tc.channel
+			for _, value := range []string{secret, ""} {
+				response := jsonCall(t, r, "PUT", "/api/v1/settings", map[string]string{tc.field: value})
+				if response.Code != 200 || strings.Contains(response.Body.String(), secret) {
+					t.Fatal("key-only save failed or leaked secret", response.Code)
+				}
+			}
+			var row domain.SystemSetting
+			if err := a.DB.First(&row, 1).Error; err != nil || strings.Contains(row.Value, secret) || !strings.HasPrefix(row.Value, "aesgcm:v1:") {
+				t.Fatal("unencrypted settings", err)
+			}
+			sqlDB, err := a.DB.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = sqlDB.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db, err := database.Open(filepath.Join(boot.DataDir, "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { conn, _ := db.DB(); conn.Close() }()
+			manager, err := runtime.New(db, boot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := manager.Snapshot().Config
+			if cfg.Worker != boot.Worker || cfg.AppName != boot.AppName || cfg.Volc.BaseURL != boot.Volc.BaseURL || len(cfg.ConfiguredProviders()) != 1 || cfg.ConfiguredProviders()[0] != tc.channel || cfg.Redact(secret) != "[REDACTED]" {
+				t.Fatal("cold start did not restore the selected channel")
+			}
+			restarted := &API{DB: db, Runtime: manager, Events: events.New()}
+			router := gin.New()
+			restarted.Register(router)
+			status := jsonCall(t, router, "GET", "/api/v1/system/status", nil)
+			var result struct {
+				Ready bool
+				Model struct{ Provider string }
+			}
+			if json.Unmarshal(status.Body.Bytes(), &result) != nil || !result.Ready || result.Model.Provider != tc.channel {
+				t.Fatal("wrong provider after restart")
+			}
+			node := domain.Node{WorkspaceID: 1, NodeType: "image"}
+			if err := db.Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			response := jsonCall(t, router, "POST", fmt.Sprintf("/api/v1/nodes/%d/run", node.ID), map[string]string{"prompt": "test"})
+			var task domain.GenerationTask
+			if response.Code != 201 || db.First(&task).Error != nil || task.Provider != tc.channel {
+				t.Fatal("incorrect default routing", response.Code)
+			}
+		})
+	}
+}
+
+func TestPoyoOnlyRouting(t *testing.T) {
+	a, r := featureAPI(t)
+	if err := a.Runtime.Update(func(c *config.Config) error { c.PoyoKey = "poyo-only"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.current().Config.Missing()) != 0 {
+		t.Fatal("PoYo key not recognized")
+	}
+	for i, tc := range []struct{ kind, key string }{{"audio", "generate-music"}, {"text", "gemini-4-carbon"}, {"image", "nano-banana-3"}, {"video", "muse-video-2"}} {
+		node := domain.Node{WorkspaceID: 1, NodeType: tc.kind}
+		if err := a.DB.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		response := jsonCall(t, r, "POST", fmt.Sprintf("/api/v1/nodes/%d/run", node.ID), map[string]any{"modelKey": "poyo:" + tc.key, "prompt": "test"})
+		if response.Code != 201 {
+			t.Fatal(i, response.Body.String())
+		}
+	}
+	var count int64
+	if err := a.DB.Model(&domain.GenerationTask{}).Where("provider=?", "poyo").Count(&count).Error; err != nil || count != 4 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestAliyunOnlyRouting(t *testing.T) {
+	a, r := featureAPI(t)
+	if err := a.Runtime.Update(func(c *config.Config) error { c.AliyunKey = "aliyun-only"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Create(&domain.Node{ID: 1, NodeType: "image", WorkspaceID: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		model  string
+		status int
+	}{{"doubao-seedream-5-5-261028", 503}, {"qwen-image-3.0", 201}} {
+		result := jsonCall(t, r, "POST", "/api/v1/nodes/1/run", map[string]any{"modelKey": tc.model, "prompt": "test"})
+		if result.Code != tc.status {
+			t.Fatal(result.Code, result.Body.String())
+		}
+	}
+	var task domain.GenerationTask
+	if err := a.DB.First(&task).Error; err != nil || task.Provider != "aliyun" {
+		t.Fatal("wrong task channel", err)
 	}
 }
 

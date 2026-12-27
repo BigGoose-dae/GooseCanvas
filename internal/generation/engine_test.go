@@ -70,6 +70,36 @@ func testEngine(t *testing.T, p provider.Provider, concurrency int) (*Engine, *g
 	return e, db, store
 }
 
+func TestIndependentChannelWorker(t *testing.T) {
+	for _, channel := range []string{"aliyun", "poyo"} {
+		ark := &fakeProvider{}
+		e, db, _ := testEngine(t, ark, 1)
+		s := e.snapshot()
+		s.Config.Volc.APIKey = ""
+
+		client := &fakeProvider{submit: func(context.Context, provider.Request) (provider.Result, error) {
+			return provider.Result{ExternalID: "external-job"}, nil
+		}}
+		if channel == "poyo" {
+			s.Config.PoyoKey = "test"
+			s.Poyo = client
+		} else {
+			s.Config.AliyunKey = "test"
+			s.Aliyun = client
+		}
+		e.snapshot = func() runtime.Snapshot { return s }
+		task := addTask(t, db, "test")
+		if err := db.Model(&task).Update("provider", channel).Error; err != nil {
+			t.Fatal(err)
+		}
+		e.dispatch(context.Background())
+		e.Wait()
+		if err := db.First(&task, task.ID).Error; err != nil || task.ExternalTaskID != "external-job" || ark.calls.Load() != 0 || client.calls.Load() != 1 {
+			t.Fatalf("wrong channel or task stuck: %v %v", task.Status, err)
+		}
+	}
+}
+
 func addTask(t *testing.T, db *gorm.DB, prompt string) domain.GenerationTask {
 	t.Helper()
 	node := domain.Node{WorkspaceID: 1, NodeType: "image", Title: prompt, Params: "{}"}
